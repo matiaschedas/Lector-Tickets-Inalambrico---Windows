@@ -1,0 +1,13 @@
+[
+  { "name": "Gemini 4 Hydrogen", "value": "gemini-4-hydrogen", "rpm": 5, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemini 3.8 Flash", "value": "gemini-3.8-flash", "rpm": 5, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemini 3.6 Flash", "value": "gemini-3.6-flash", "rpm": 5, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemini 3.1 Flash Lite", "value": "gemini-3.1-flash-lite", "rpm": 15, "tpm": 250000, "rpd": 500 },
+  { "name": "Gemini 3.5 Flash Lite", "value": "gemini-3.5-flash-lite", "rpm": 15, "tpm": 250000, "rpd": 500 },
+  { "name": "Gemini 3 Flash", "value": "gemini-3-flash-preview", "rpm": 5, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemini 2.5 Flash", "value": "gemini-2.5-flash", "rpm": 5, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemini 2.5 Flash Lite", "value": "gemini-2.5-flash-lite", "rpm": 10, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemini Robotics ER 2 Preview", "value": "gemini-robotics-er-2-preview", "rpm": 5, "tpm": 250000, "rpd": 20 },
+  { "name": "Gemma 4 26B", "value": "gemma-4-26b-a4b-it", "rpm": 30, "tpm": 16000, "rpd": 14400 },
+  { "name": "Gemma 4 31B", "value": "gemma-4-31b-it", "rpm": 30, "tpm": 16000, "rpd": 14400 }
+]
