@@ -1,6 +1,6 @@
 {
   "name": "lectura-tickets-win",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "",
   "main": "main.js",
   "scripts": {
@@ -10,11 +10,14 @@
   "build": {
     "appId": "com.lectura.tickets",
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "assets/icon.ico"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
     },
     "extraResources": [
       {
@@ -34,6 +37,13 @@
       {
         "from": "models.json",
         "to": "models.json"
+      },
+      {
+        "from": "assets/",
+        "to": "assets/",
+        "filter": [
+          "**/*"
+        ]
       }
     ]
   },

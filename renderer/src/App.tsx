@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react';
 import './App.css';
 import { QRCodeSVG } from 'qrcode.react';
+import appIcon from './assets/app-icon.png';
+
+interface UpdateInfo {
+  success: boolean;
+  updateAvailable?: boolean;
+  currentVersion?: string;
+  latestVersion?: string;
+  releaseNotes?: string;
+  downloadUrl?: string | null;
+  htmlUrl?: string;
+  error?: string;
+}
 
 function App() {
   const [ip, setIp] = useState<string>('');
@@ -14,6 +26,13 @@ function App() {
   const [statusText, setStatusText] = useState<string>('');
   const [aiPercent, setAiPercent] = useState<number>(0);
   const [progress, setProgress] = useState<{current: number, total: number, fileName: string}>({current: 0, total: 0, fileName: ''});
+  const [appVersion, setAppVersion] = useState<string>('1.0.2');
+
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState<boolean>(false);
+  const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [showUpdateModal, setShowUpdateModal] = useState<boolean>(false);
 
   const electron = (window as any).require('electron');
   const ipcRenderer = electron.ipcRenderer;
@@ -21,6 +40,10 @@ function App() {
   useEffect(() => {
     ipcRenderer.invoke('get-ip').then((localIp: string) => {
       if (localIp) setIp(localIp);
+    });
+
+    ipcRenderer.invoke('get-app-version').then((version: string) => {
+      if (version) setAppVersion(version);
     });
 
     ipcRenderer.invoke('get-config').then((config: any) => {
@@ -31,6 +54,10 @@ function App() {
 
     ipcRenderer.invoke('get-models').then((models: any) => {
       setModels(models);
+    });
+
+    ipcRenderer.invoke('get-counter').then((count: number) => {
+      if (typeof count === 'number') setReceivedCount(count);
     });
 
     ipcRenderer.on('set-ip', (_event: any, localIp: string) => {
@@ -59,14 +86,29 @@ function App() {
     ipcRenderer.on('ai-progress', (_event: any, percent: number) => {
       setAiPercent(percent);
     });
+
+    ipcRenderer.on('trigger-check-update', () => {
+      checkForUpdates(true);
+    });
+
+    ipcRenderer.on('update-download-progress', (_event: any, data: { percent: number }) => {
+      setDownloadProgress(data.percent);
+    });
+
+    const checkTimer = setTimeout(() => {
+      checkForUpdates(false);
+    }, 3000);
     
     return () => {
+      clearTimeout(checkTimer);
       ipcRenderer.removeAllListeners('set-ip');
       ipcRenderer.removeAllListeners('ticket-received');
       ipcRenderer.removeAllListeners('processing-progress');
       ipcRenderer.removeAllListeners('log-message');
       ipcRenderer.removeAllListeners('ai-status');
       ipcRenderer.removeAllListeners('ai-progress');
+      ipcRenderer.removeAllListeners('trigger-check-update');
+      ipcRenderer.removeAllListeners('update-download-progress');
     };
   }, [ipcRenderer]);
 
@@ -86,6 +128,56 @@ function App() {
 
   const resetCounter = () => {
     ipcRenderer.invoke('reset-counter');
+  };
+
+  const decrementCounter = () => {
+    ipcRenderer.invoke('decrement-counter');
+  };
+
+  const incrementCounter = () => {
+    ipcRenderer.invoke('increment-counter');
+  };
+
+  const checkForUpdates = async (manual: boolean = false) => {
+    setCheckingUpdate(true);
+    try {
+      const res: UpdateInfo = await ipcRenderer.invoke('check-for-updates');
+      setCheckingUpdate(false);
+      setUpdateInfo(res);
+      if (res.success && res.updateAvailable) {
+        setShowUpdateModal(true);
+      } else if (manual) {
+        if (res.success) {
+          alert(`La aplicación está actualizada (v${res.currentVersion || appVersion}).`);
+        } else {
+          alert(`No se pudieron verificar actualizaciones: ${res.error}`);
+        }
+      }
+    } catch (err: any) {
+      setCheckingUpdate(false);
+      if (manual) alert(`Error al verificar actualizaciones: ${err.message}`);
+    }
+  };
+
+  const downloadAndInstallUpdate = async () => {
+    if (!updateInfo?.downloadUrl) {
+      if (updateInfo?.htmlUrl) {
+        ipcRenderer.invoke('open-external-url', updateInfo.htmlUrl);
+      }
+      return;
+    }
+    setDownloadingUpdate(true);
+    setDownloadProgress(0);
+    try {
+      const res = await ipcRenderer.invoke('download-and-install-update', updateInfo.downloadUrl);
+      if (res && !res.success) {
+        alert(`Error en la descarga: ${res.error}`);
+        setDownloadingUpdate(false);
+      }
+    } catch (err: any) {
+      alert(`Error al actualizar: ${err.message}`);
+      setDownloadingUpdate(false);
+    }
   };
 
   const processTickets = async () => {
@@ -114,7 +206,10 @@ function App() {
 
   return (
     <div className="App">
-      <h1 className="app-title">Escáner Inalámbrico de Tickets</h1>
+      <h1 className="app-title">
+        <img src={appIcon} alt="Icono Escáner de Tickets" className="app-title-icon" />
+        <span>Escáner Inalámbrico de Tickets</span>
+      </h1>
       {ip ? (
         <div className="main-container">
           {/* Panel Izquierdo */}
@@ -153,7 +248,24 @@ function App() {
             <div className="card">
               <h3>Tickets Recibidos</h3>
               <div className="counter-value">{receivedCount}</div>
-              <button onClick={resetCounter}>Reiniciar contador</button>
+              <div className="counter-controls">
+                <button
+                  className="counter-step-btn"
+                  onClick={decrementCounter}
+                  disabled={receivedCount <= 0}
+                  aria-label="Disminuir contador"
+                >
+                  -
+                </button>
+                <button onClick={resetCounter}>Reiniciar contador</button>
+                <button
+                  className="counter-step-btn"
+                  onClick={incrementCounter}
+                  aria-label="Aumentar contador"
+                >
+                  +
+                </button>
+              </div>
             </div>
 
             <div className="card">
@@ -224,6 +336,73 @@ function App() {
         </div>
       ) : (
         <p>Cargando configuración...</p>
+      )}
+      
+      <div className="app-version-footer">
+        <button 
+          className="version-update-btn" 
+          onClick={() => checkForUpdates(true)}
+          disabled={checkingUpdate}
+        >
+          {checkingUpdate ? 'Buscando actualización...' : `v${appVersion} • Buscar actualización`}
+        </button>
+      </div>
+
+      {showUpdateModal && updateInfo && (
+        <div className="modal-overlay">
+          <div className="modal-card">
+            <div className="modal-header">
+              <h2>🚀 Nueva actualización disponible</h2>
+              <button className="close-btn" onClick={() => setShowUpdateModal(false)}>&times;</button>
+            </div>
+            <div className="modal-body">
+              <p className="update-version-text">
+                Se ha encontrado la versión <strong>v{updateInfo.latestVersion}</strong> (Versión instalada: v{appVersion}).
+              </p>
+              {updateInfo.releaseNotes && (
+                <div className="release-notes-box">
+                  <strong>Notas de la versión:</strong>
+                  <pre>{updateInfo.releaseNotes}</pre>
+                </div>
+              )}
+              {downloadingUpdate && (
+                <div className="download-progress-container">
+                  <p className="download-status-text">
+                    Descargando e iniciando instalador... <b>{downloadProgress}%</b>
+                  </p>
+                  <div className="progress-bar-bg">
+                    <div className="progress-bar-fill" style={{ width: `${Math.max(downloadProgress, 3)}%` }}></div>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              {!downloadingUpdate ? (
+                <>
+                  {updateInfo.downloadUrl ? (
+                    <button className="btn-install" onClick={downloadAndInstallUpdate}>
+                      Descargar e Instalar
+                    </button>
+                  ) : (
+                    <button className="btn-install" onClick={() => ipcRenderer.invoke('open-external-url', updateInfo.htmlUrl)}>
+                      Ver en GitHub
+                    </button>
+                  )}
+                  {updateInfo.htmlUrl && (
+                    <button className="btn-github" onClick={() => ipcRenderer.invoke('open-external-url', updateInfo.htmlUrl)}>
+                      Ver Cambios
+                    </button>
+                  )}
+                  <button className="btn-close" onClick={() => setShowUpdateModal(false)}>
+                    Cerrar
+                  </button>
+                </>
+              ) : (
+                <span className="downloading-notice">Iniciando actualizador, la app se cerrará automáticamente...</span>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

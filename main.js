@@ -1,5 +1,6 @@
-const { app, BrowserWindow, ipcMain, dialog, Notification, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Notification, shell, Menu } = require('electron');
 const path = require('path');
+const APP_VERSION = require('./package.json').version;
 const isDev = require('electron-is-dev');
 const express = require('express');
 const multer = require('multer');
@@ -17,6 +18,12 @@ const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 const MODELS_FILE_RESOURCES = path.join(process.resourcesPath, 'models.json');
 const MODELS_FILE_DIRNAME = path.join(__dirname, 'models.json');
 const MODELS_FILE = fs.existsSync(MODELS_FILE_RESOURCES) ? MODELS_FILE_RESOURCES : MODELS_FILE_DIRNAME;
+
+function getAssetPath(filename) {
+    const resPath = path.join(process.resourcesPath, 'assets', filename);
+    if (fs.existsSync(resPath)) return resPath;
+    return path.join(__dirname, 'assets', filename);
+}
 
 function logToFile(message) {
     const timestamp = new Date().toISOString();
@@ -152,14 +159,16 @@ async function extractTotalWithGemini(filePath) {
     const model = genAI.getGenerativeModel({ model: modelName });
 
     const imageBuffer = fs.readFileSync(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
     const imagePart = {
         inlineData: {
             data: imageBuffer.toString("base64"),
-            mimeType: "image/jpeg",
+            mimeType: mimeType,
         },
     };
 
-    const prompt = `Analiza esta imagen de un ticket. Extrae el importe total. Responde solo con el número del total (ejemplo: 36070.37). Si no encuentras el total, responde '0.00'`;
+    const prompt = `Analiza esta imagen de un ticket. Extrae el importe total. Responde solo con el número del total usando siempre el punto (.) como separador de decimales y sin separador de miles (ejemplo: 36070.37). No incluyas el símbolo $, ni espacios, ni letras. Si no encuentras el total, responde '0.00'`;
 
     // Timeout logic: 60 seconds
     const TIMEOUT_MS = 60000;
@@ -173,7 +182,16 @@ async function extractTotalWithGemini(filePath) {
     const response = await result.response;
     const text = response.text();
     logToFile(`Respuesta de Gemini: ${text}`);
-    return text.trim();
+
+    // Limpieza del resultado: remueve el símbolo $, espacios y ajusta separadores
+    let cleaned = text.replace(/[\$\s]/g, '').trim();
+    if (cleaned.includes(',') && !cleaned.includes('.')) {
+        cleaned = cleaned.replace(',', '.');
+    } else if (cleaned.includes(',') && cleaned.includes('.')) {
+        cleaned = cleaned.replace(/,/g, '');
+    }
+
+    return cleaned;
 }
 
 ipcMain.handle('process-all-tickets', async (event) => {
@@ -278,18 +296,156 @@ ipcMain.handle('select-directory', async () => {
     return uploadDir;
 });
 
-// IPC para obtener IP
+// IPC para obtener IP y versión
 ipcMain.handle('get-ip', () => localIp);
+ipcMain.handle('get-app-version', () => APP_VERSION);
+
+function compareVersions(v1, v2) {
+    const clean = v => (v || '').toString().replace(/^v/i, '').trim();
+    const p1 = clean(v1).split('.').map(n => parseInt(n, 10) || 0);
+    const p2 = clean(v2).split('.').map(n => parseInt(n, 10) || 0);
+    const len = Math.max(p1.length, p2.length);
+    for (let i = 0; i < len; i++) {
+        const num1 = p1[i] || 0;
+        const num2 = p2[i] || 0;
+        if (num1 < num2) return -1;
+        if (num1 > num2) return 1;
+    }
+    return 0;
+}
+
+async function checkForUpdates() {
+    const repoUrl = 'https://api.github.com/repos/matiaschedas/Lector-Tickets-Inalambrico---Windows/releases/latest';
+    try {
+        const response = await axios.get(repoUrl, {
+            headers: {
+                'User-Agent': 'LecturaTicketsWin-App',
+                'Accept': 'application/vnd.github.v3+json'
+            },
+            timeout: 10000
+        });
+
+        const release = response.data;
+        const latestTag = release.tag_name || '';
+        const isNewer = compareVersions(APP_VERSION, latestTag) < 0;
+
+        let exeAsset = null;
+        if (release.assets && Array.isArray(release.assets)) {
+            exeAsset = release.assets.find(a => a.name && a.name.toLowerCase().endsWith('.exe'));
+        }
+
+        return {
+            success: true,
+            updateAvailable: isNewer,
+            currentVersion: APP_VERSION,
+            latestVersion: latestTag.replace(/^v/i, ''),
+            releaseNotes: release.body || '',
+            downloadUrl: exeAsset ? exeAsset.browser_download_url : null,
+            htmlUrl: release.html_url || 'https://github.com/matiaschedas/Lector-Tickets-Inalambrico---Windows/releases'
+        };
+    } catch (error) {
+        logToFile(`Error buscando actualizaciones: ${error.message}`);
+        return {
+            success: false,
+            error: error.response && error.response.status === 404 
+                ? 'No se encontraron lanzamientos en GitHub.' 
+                : error.message
+        };
+    }
+}
+
+ipcMain.handle('check-for-updates', async () => {
+    return await checkForUpdates();
+});
+
+ipcMain.handle('download-and-install-update', async (event, downloadUrl) => {
+    try {
+        if (!downloadUrl) throw new Error('No hay URL de descarga del archivo .exe.');
+
+        const tempDir = app.getPath('temp');
+        const filePath = path.join(tempDir, 'LecturaTickets-Update-Installer.exe');
+
+        logToFile(`Iniciando descarga de actualización desde: ${downloadUrl}`);
+        
+        const response = await axios({
+            method: 'get',
+            url: downloadUrl,
+            responseType: 'stream',
+            headers: {
+                'User-Agent': 'LecturaTicketsWin-App'
+            }
+        });
+
+        const totalLength = parseInt(response.headers['content-length'], 10) || 0;
+        let downloadedLength = 0;
+
+        const writer = fs.createWriteStream(filePath);
+
+        response.data.on('data', (chunk) => {
+            downloadedLength += chunk.length;
+            if (totalLength > 0) {
+                const percent = Math.round((downloadedLength / totalLength) * 100);
+                event.sender.send('update-download-progress', { percent, downloadedLength, totalLength });
+            }
+        });
+
+        response.data.pipe(writer);
+
+        return new Promise((resolve, reject) => {
+            writer.on('finish', () => {
+                logToFile(`Descarga completada en: ${filePath}`);
+                setTimeout(() => {
+                    const installer = spawn(filePath, [], {
+                        detached: true,
+                        stdio: 'ignore'
+                    });
+                    installer.unref();
+                    app.quit();
+                }, 1000);
+                resolve({ success: true });
+            });
+            writer.on('error', (err) => {
+                logToFile(`Error al guardar instalador: ${err.message}`);
+                reject({ success: false, error: err.message });
+            });
+        });
+    } catch (err) {
+        logToFile(`Error en descarga de actualización: ${err.message}`);
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('open-external-url', (event, url) => {
+    if (url) shell.openExternal(url);
+});
 
 ipcMain.handle('open-directory', () => {
     shell.openPath(uploadDir);
 });
+
+ipcMain.handle('get-counter', () => receivedCount);
 
 ipcMain.handle('reset-counter', () => {
     receivedCount = 0;
     if (mainWindow) {
         mainWindow.webContents.send('ticket-received', receivedCount);
     }
+});
+
+ipcMain.handle('decrement-counter', () => {
+    receivedCount = Math.max(0, receivedCount - 1);
+    if (mainWindow) {
+        mainWindow.webContents.send('ticket-received', receivedCount);
+    }
+    return receivedCount;
+});
+
+ipcMain.handle('increment-counter', () => {
+    receivedCount++;
+    if (mainWindow) {
+        mainWindow.webContents.send('ticket-received', receivedCount);
+    }
+    return receivedCount;
 });
 
 server.use(cors());
@@ -299,10 +455,28 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
+function getUniqueFilePath(dir, baseName, ext) {
+    let candidate = path.join(dir, `${baseName}${ext}`);
+    if (!fs.existsSync(candidate)) {
+        return candidate;
+    }
+    let suffix = 2;
+    while (true) {
+        candidate = path.join(dir, `${baseName}-${suffix}${ext}`);
+        if (!fs.existsSync(candidate)) {
+            return candidate;
+        }
+        suffix++;
+    }
+}
+
 server.post('/upload', upload.single('ticket'), (req, res) => {
+    if (!req.file) {
+        return res.status(400).send({ error: 'No ticket file received' });
+    }
     receivedCount++;
     const oldPath = req.file.path;
-    const newPath = path.join(uploadDir, `${receivedCount}.jpg`);
+    const newPath = getUniqueFilePath(uploadDir, `${receivedCount}`, '.jpg');
     fs.renameSync(oldPath, newPath);
     
     if (mainWindow) {
@@ -328,6 +502,7 @@ function createWindow() {
     mainWindow = new BrowserWindow({
         width: 900,
         height: 720,
+        icon: getAssetPath('icon.ico'),
         webPreferences: {
             nodeIntegration: true,
             contextIsolation: false,
@@ -341,6 +516,87 @@ function createWindow() {
     });
 }
 
-app.whenReady().then(createWindow);
+function createMenu() {
+    const currentVersion = require('./package.json').version;
+    const template = [
+        {
+            label: 'Archivo',
+            submenu: [
+                { label: 'Salir', role: 'quit' }
+            ]
+        },
+        {
+            label: 'Editar',
+            submenu: [
+                { label: 'Deshacer', role: 'undo' },
+                { label: 'Rehacer', role: 'redo' },
+                { type: 'separator' },
+                { label: 'Cortar', role: 'cut' },
+                { label: 'Copiar', role: 'copy' },
+                { label: 'Pegar', role: 'paste' },
+                { label: 'Seleccionar todo', role: 'selectAll' }
+            ]
+        },
+        {
+            label: 'Ver',
+            submenu: [
+                { label: 'Recargar', role: 'reload' },
+                { label: 'Forzar recarga', role: 'forceReload' },
+                { label: 'Herramientas de desarrollo', role: 'toggleDevTools' },
+                { type: 'separator' },
+                { label: 'Tamaño real', role: 'resetZoom' },
+                { label: 'Acercar', role: 'zoomIn' },
+                { label: 'Alejar', role: 'zoomOut' },
+                { type: 'separator' },
+                { label: 'Pantalla completa', role: 'togglefullscreen' }
+            ]
+        },
+        {
+            label: 'Ventana',
+            submenu: [
+                { label: 'Minimizar', role: 'minimize' },
+                { label: 'Cerrar', role: 'close' }
+            ]
+        },
+        {
+            label: 'Ayuda',
+            submenu: [
+                {
+                    label: `Versión v${currentVersion}`,
+                    enabled: false
+                },
+                {
+                    label: 'Buscar actualizaciones...',
+                    click: () => {
+                        if (mainWindow) {
+                            mainWindow.webContents.send('trigger-check-update');
+                        }
+                    }
+                },
+                { type: 'separator' },
+                {
+                    label: 'Acerca de...',
+                    click: () => {
+                        dialog.showMessageBox(mainWindow, {
+                            type: 'info',
+                            title: 'Acerca de Escáner Inalámbrico de Tickets',
+                            message: 'Escáner Inalámbrico de Tickets',
+                            detail: `Versión: v${currentVersion}`,
+                            icon: getAssetPath('icon.png')
+                        });
+                    }
+                }
+            ]
+        }
+    ];
+
+    const menu = Menu.buildFromTemplate(template);
+    Menu.setApplicationMenu(menu);
+}
+
+app.whenReady().then(() => {
+    createMenu();
+    createWindow();
+});
 
 // ---
