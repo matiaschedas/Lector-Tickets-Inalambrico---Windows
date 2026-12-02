@@ -59,7 +59,7 @@ function loadConfig() {
             logToFile(`Error al cargar config.json: ${e.message}`);
         }
     }
-    return { geminiApiKey: '', geminiModel: 'gemini-1.5-flash', uploadDir: 'C:\\Tickets' };
+    return { geminiApiKey: '', geminiModel: 'gemini-1.5-flash', uploadDir: 'C:\\Tickets', stopOnError: false };
 }
 
 function saveConfig(config) {
@@ -200,30 +200,67 @@ ipcMain.handle('process-all-tickets', async (event) => {
         
         event.sender.send('ai-status', 'Procesando tickets con Gemini...');
 
-        const files = fs.readdirSync(uploadDir).filter(f => f.endsWith('.jpg') || f.endsWith('.png'));
+        const files = fs.readdirSync(uploadDir).filter(f => f.toLowerCase().endsWith('.jpg') || f.toLowerCase().endsWith('.png'));
         const excelPath = path.join(uploadDir, 'Resultados.xlsx');
         
-        // Creamos el workbook desde cero para evitar corrupciones de lectura de plantilla
         const workbook = new ExcelJS.Workbook();
-        const worksheet = workbook.addWorksheet('Resultados');
-        
-        // Definir encabezados (si esto coincide con tu plantilla)
-        worksheet.columns = [
-            { header: 'Importe Total', key: 'total', width: 20 },
-            { header: 'Archivo', key: 'archivo', width: 30 }
-        ];
-        
-        // Aseguramos que el archivo no esté bloqueado antes de escribir
-        try {
-            if (fs.existsSync(excelPath)) {
-                fs.unlinkSync(excelPath);
+        let worksheet;
+        let targetRow = 2; // Empezamos después de los encabezados
+
+        if (fs.existsSync(excelPath)) {
+            // Aseguramos que el archivo no esté bloqueado antes de leer/procesar
+            try {
+                const fd = fs.openSync(excelPath, 'r+');
+                fs.closeSync(fd);
+            } catch (e) {
+                throw new Error("No se pudo acceder a Resultados.xlsx. Asegúrate de que el archivo esté cerrado en Excel.");
             }
-        } catch (e) {
-            throw new Error("No se pudo sobrescribir Resultados.xlsx. Asegúrate de que el archivo esté cerrado en Excel.");
+
+            await workbook.xlsx.readFile(excelPath);
+            worksheet = workbook.getWorksheet('Resultados') || workbook.worksheets[0];
+
+            if (!worksheet) {
+                worksheet = workbook.addWorksheet('Resultados');
+                worksheet.columns = [
+                    { header: 'Importe Total', key: 'total', width: 20 },
+                    { header: 'Archivo', key: 'archivo', width: 30 }
+                ];
+                targetRow = 2;
+            } else {
+                let lastUsedRow = 0;
+                const hasValue = (v) => v !== null && v !== undefined && v !== '';
+                worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+                    const aVal = row.getCell(1).value;
+                    const bVal = row.getCell(2).value;
+                    if (hasValue(aVal) || hasValue(bVal) || row.actualCellCount > 0) {
+                        if (rowNumber > lastUsedRow) {
+                            lastUsedRow = rowNumber;
+                        }
+                    }
+                });
+
+                if (lastUsedRow === 0) {
+                    worksheet.columns = [
+                        { header: 'Importe Total', key: 'total', width: 20 },
+                        { header: 'Archivo', key: 'archivo', width: 30 }
+                    ];
+                    targetRow = 2;
+                } else {
+                    targetRow = lastUsedRow + 1;
+                }
+            }
+        } else {
+            worksheet = workbook.addWorksheet('Resultados');
+            worksheet.columns = [
+                { header: 'Importe Total', key: 'total', width: 20 },
+                { header: 'Archivo', key: 'archivo', width: 30 }
+            ];
+            targetRow = 2;
         }
 
         const failedFiles = [];
-        let targetRow = 2; // Empezamos después de los encabezados
+        let stoppedDueError = false;
+        let stoppedFileName = '';
 
         for (let i = 0; i < files.length; i++) {
             const filePath = path.join(uploadDir, files[i]);
@@ -231,6 +268,7 @@ ipcMain.handle('process-all-tickets', async (event) => {
             let total = null;
             let retries = 0;
             const maxRetries = 3;
+            let fileFailed = false;
 
             while (retries < maxRetries && total === null) {
                 const statusName = retries === 0 
@@ -262,6 +300,7 @@ ipcMain.handle('process-all-tickets', async (event) => {
                     logToFile(`Intento ${retries}/${maxRetries} fallido para ${files[i]}: ${error.message}`);
                     if (retries >= maxRetries) {
                         failedFiles.push(files[i]);
+                        fileFailed = true;
                     } else {
                         await new Promise(r => setTimeout(r, 1000));
                     }
@@ -272,6 +311,11 @@ ipcMain.handle('process-all-tickets', async (event) => {
                 worksheet.getCell(`A${targetRow}`).value = total;
                 worksheet.getCell(`B${targetRow}`).value = files[i];
                 targetRow++;
+            } else if (fileFailed && config.stopOnError) {
+                stoppedDueError = true;
+                stoppedFileName = files[i];
+                event.sender.send('log-message', { message: `🛑 Deteniendo volcado por error en archivo: ${files[i]}`, type: 'error' });
+                break;
             }
         }
 
@@ -279,7 +323,7 @@ ipcMain.handle('process-all-tickets', async (event) => {
         // Pequeña pausa para asegurar liberación de IO
         await new Promise(r => setTimeout(r, 500));
         
-        return { success: true, failedFiles };
+        return { success: !stoppedDueError, stoppedDueError, stoppedFileName, failedFiles };
 
     } catch (error) {
         logToFile(`Error fatal en process-all-tickets: ${error.message}`);

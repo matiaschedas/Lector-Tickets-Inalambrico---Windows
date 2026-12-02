@@ -19,6 +19,7 @@ function App() {
   const [dir, setDir] = useState<string>('C:\\Tickets');
   const [geminiApiKey, setGeminiApiKey] = useState<string>('');
   const [geminiModel, setGeminiModel] = useState<string>('gemini-1.5-flash');
+  const [stopOnError, setStopOnError] = useState<boolean>(false);
   const [receivedCount, setReceivedCount] = useState<number>(0);
   const [processing, setProcessing] = useState<boolean>(false);
   const [logs, setLogs] = useState<{message: string, type: 'info' | 'error' | 'warning'}[]>([]);
@@ -50,6 +51,7 @@ function App() {
       if (config.uploadDir) setDir(config.uploadDir);
       if (config.geminiApiKey) setGeminiApiKey(config.geminiApiKey);
       if (config.geminiModel) setGeminiModel(config.geminiModel);
+      if (config.stopOnError !== undefined) setStopOnError(config.stopOnError);
     });
 
     ipcRenderer.invoke('get-models').then((models: any) => {
@@ -113,7 +115,7 @@ function App() {
   }, [ipcRenderer]);
 
   const saveGeminiConfig = async () => {
-    await ipcRenderer.invoke('save-config', { geminiApiKey, geminiModel, uploadDir: dir });
+    await ipcRenderer.invoke('save-config', { geminiApiKey, geminiModel, uploadDir: dir, stopOnError });
     alert('Configuración guardada');
   };
 
@@ -187,16 +189,19 @@ function App() {
     }
     
     // Guardar configuración actual antes de procesar
-    await ipcRenderer.invoke('save-config', { geminiApiKey, geminiModel, uploadDir: dir });
+    await ipcRenderer.invoke('save-config', { geminiApiKey, geminiModel, uploadDir: dir, stopOnError });
     
     setProcessing(true);
     setLogs([]);
     const res = await ipcRenderer.invoke('process-all-tickets');
     setProcessing(false);
-    if (res.success) {
-      let message = '¡Procesamiento finalizado y guardado en Excel!';
+    if (res.success || (res.stoppedDueError)) {
+      let message = res.stoppedDueError 
+        ? `⚠️ Procesamiento detenido por error en el archivo: ${res.stoppedFileName}` 
+        : '¡Procesamiento finalizado y guardado en Excel!';
+      
       if (res.failedFiles && res.failedFiles.length > 0) {
-        message += `\n\n⚠️ Los siguientes archivos fallaron tras 3 intentos:\n${res.failedFiles.join('\n')}`;
+        message += `\n\n⚠️ Los siguientes archivos fallaron:\n${res.failedFiles.join('\n')}`;
       }
       alert(message);
     } else {
@@ -270,6 +275,10 @@ function App() {
 
             <div className="card">
               <h3>Acciones</h3>
+              <label style={{fontSize: '12px', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '8px', cursor: 'pointer'}}>
+                <input type="checkbox" checked={stopOnError} onChange={(e) => setStopOnError(e.target.checked)} />
+                Detener al primer error
+              </label>
               <button 
                 onClick={processTickets} 
                 disabled={processing} 
