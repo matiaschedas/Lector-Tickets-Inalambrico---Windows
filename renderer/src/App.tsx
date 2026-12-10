@@ -27,7 +27,8 @@ function App() {
   const [statusText, setStatusText] = useState<string>('');
   const [aiPercent, setAiPercent] = useState<number>(0);
   const [progress, setProgress] = useState<{current: number, total: number, fileName: string}>({current: 0, total: 0, fileName: ''});
-  const [appVersion, setAppVersion] = useState<string>('1.0.2');
+  const [pausedAtFile, setPausedAtFile] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('1.0.5');
 
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
@@ -121,6 +122,9 @@ function App() {
 
   const changeDir = async () => {
     const newDir = await ipcRenderer.invoke('select-directory');
+    if (newDir && newDir !== dir) {
+      setPausedAtFile(null);
+    }
     setDir(newDir);
   };
 
@@ -182,7 +186,7 @@ function App() {
     }
   };
 
-  const processTickets = async () => {
+  const runTicketDump = async (resume: boolean) => {
     if (!geminiApiKey) {
       alert('Por favor, configura tu API Key de Gemini primero.');
       return;
@@ -192,10 +196,26 @@ function App() {
     await ipcRenderer.invoke('save-config', { geminiApiKey, geminiModel, uploadDir: dir, stopOnError });
     
     setProcessing(true);
-    setLogs([]);
-    const res = await ipcRenderer.invoke('process-all-tickets');
+    if (!resume) {
+      setLogs([]);
+      setPausedAtFile(null);
+    }
+
+    const res = await ipcRenderer.invoke('process-all-tickets', { resume });
     setProcessing(false);
+
+    if (res.quotaExceeded) {
+      const stoppedFile = res.stoppedFileName || '';
+      setPausedAtFile(stoppedFile || null);
+      alert(
+        `⚠️ La API se quedó sin tokens (Error 429) al procesar "${stoppedFile}".\n\n` +
+        `Cambia la API Key o el modelo y presiona "Continuar volcado" para seguir desde "${stoppedFile}".`
+      );
+      return;
+    }
+
     if (res.success || (res.stoppedDueError)) {
+      setPausedAtFile(null);
       let message = res.stoppedDueError 
         ? `⚠️ Procesamiento detenido por error en el archivo: ${res.stoppedFileName}` 
         : '¡Procesamiento finalizado y guardado en Excel!';
@@ -208,6 +228,9 @@ function App() {
       alert('Error en el procesamiento: ' + res.error);
     }
   };
+
+  const processTickets = () => runTicketDump(false);
+  const resumeTickets = () => runTicketDump(true);
 
   return (
     <div className="App">
@@ -279,13 +302,27 @@ function App() {
                 <input type="checkbox" checked={stopOnError} onChange={(e) => setStopOnError(e.target.checked)} />
                 Detener al primer error
               </label>
-              <button 
-                onClick={processTickets} 
-                disabled={processing} 
-                className="action-btn active"
-              >
-                {processing ? `Procesando (${progress.current}/${progress.total}) - ${progress.fileName}` : 'Volcar a Excel'}
-              </button>
+              {pausedAtFile && (
+                <div className="quota-warning-banner">
+                  ⚠️ Sin tokens (Error 429) en <b>{pausedAtFile}</b>. Cambia de API Key o de modelo y presiona <b>Continuar volcado</b>.
+                </div>
+              )}
+              <div className="action-buttons-row">
+                <button 
+                  onClick={processTickets} 
+                  disabled={processing} 
+                  className={`action-btn ${processing ? 'disabled' : 'active'}`}
+                >
+                  {processing ? `Procesando (${progress.current}/${progress.total}) - ${progress.fileName}` : 'Volcar a Excel'}
+                </button>
+                <button
+                  onClick={resumeTickets}
+                  disabled={!pausedAtFile || processing}
+                  className={`action-btn resume-btn ${!pausedAtFile || processing ? 'disabled' : 'active'}`}
+                >
+                  Continuar volcado
+                </button>
+              </div>
               {processing && (
                 <div style={{marginTop: '6px'}}>
                   <p style={{fontSize: '11px', marginBottom: '2px', color: '#111111', fontWeight: 'bold'}}>

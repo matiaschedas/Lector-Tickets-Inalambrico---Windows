@@ -68,6 +68,7 @@ function saveConfig(config) {
 
 let config = loadConfig();
 let uploadDir = config.uploadDir || 'C:\\Tickets';
+let pausedDumpState = null;
 
 // --- IA Setup ---
 
@@ -194,13 +195,52 @@ async function extractTotalWithGemini(filePath) {
     return cleaned;
 }
 
-ipcMain.handle('process-all-tickets', async (event) => {
+function isStatus429Error(error) {
+    if (!error) return false;
+    if (error.status === 429 || error.statusCode === 429) return true;
+    if (error.response && error.response.status === 429) return true;
+    const msg = String(error.message || '');
+    return /\[429\b|status\s*:?\s*429\b|\b429\s+Too Many Requests\b/i.test(msg);
+}
+
+function sortTicketFiles(a, b) {
+    const baseA = path.basename(a, path.extname(a));
+    const baseB = path.basename(b, path.extname(b));
+    const cmp = baseA.localeCompare(baseB, undefined, { numeric: true, sensitivity: 'base' });
+    if (cmp !== 0) return cmp;
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+ipcMain.handle('process-all-tickets', async (event, options = {}) => {
     try {
         if (!config.geminiApiKey) return { success: false, error: 'API Key de Gemini no configurada.' };
-        
-        event.sender.send('ai-status', 'Procesando tickets con Gemini...');
 
-        const files = fs.readdirSync(uploadDir).filter(f => f.toLowerCase().endsWith('.jpg') || f.toLowerCase().endsWith('.png'));
+        const isResume = Boolean(options && options.resume);
+        const files = fs.readdirSync(uploadDir)
+            .filter(f => f.toLowerCase().endsWith('.jpg') || f.toLowerCase().endsWith('.png'))
+            .sort(sortTicketFiles);
+
+        let startIndex = 0;
+        if (isResume) {
+            if (!pausedDumpState || pausedDumpState.uploadDir !== uploadDir) {
+                return { success: false, error: 'No hay un volcado pausado para continuar en esta carpeta.' };
+            }
+            const idx = files.findIndex(f => sortTicketFiles(f, pausedDumpState.resumeFile) >= 0);
+            if (idx === -1) {
+                pausedDumpState = null;
+                return { success: true, failedFiles: [] };
+            }
+            startIndex = idx;
+            event.sender.send('ai-status', `Reanudando volcado desde ${files[startIndex]}...`);
+            event.sender.send('log-message', {
+                message: `▶️ Reanudando volcado desde ${files[startIndex]}...`,
+                type: 'info'
+            });
+        } else {
+            pausedDumpState = null;
+            event.sender.send('ai-status', 'Procesando tickets con Gemini...');
+        }
+
         const excelPath = path.join(uploadDir, 'Resultados.xlsx');
         
         const workbook = new ExcelJS.Workbook();
@@ -260,9 +300,10 @@ ipcMain.handle('process-all-tickets', async (event) => {
 
         const failedFiles = [];
         let stoppedDueError = false;
+        let quotaExceeded = false;
         let stoppedFileName = '';
 
-        for (let i = 0; i < files.length; i++) {
+        for (let i = startIndex; i < files.length; i++) {
             const filePath = path.join(uploadDir, files[i]);
             
             let total = null;
@@ -295,6 +336,16 @@ ipcMain.handle('process-all-tickets', async (event) => {
                         throw new Error(`Resultado no válido ("${result}")`);
                     }
                 } catch (error) {
+                    if (isStatus429Error(error)) {
+                        quotaExceeded = true;
+                        stoppedFileName = files[i];
+                        pausedDumpState = { uploadDir, resumeFile: files[i] };
+                        const quotaMsg = `🛑 Error 429: La API se quedó sin tokens/cuota en ${files[i]}. Cambia la API Key o el modelo y presiona "Continuar volcado".`;
+                        event.sender.send('log-message', { message: quotaMsg, type: 'error' });
+                        logToFile(`Error 429 en ${files[i]}: ${error.message}`);
+                        break;
+                    }
+
                     retries++;
                     event.sender.send('log-message', { message: `❌ Error en ${files[i]}: ${error.message}`, type: 'error' });
                     logToFile(`Intento ${retries}/${maxRetries} fallido para ${files[i]}: ${error.message}`);
@@ -305,6 +356,10 @@ ipcMain.handle('process-all-tickets', async (event) => {
                         await new Promise(r => setTimeout(r, 1000));
                     }
                 }
+            }
+
+            if (quotaExceeded) {
+                break;
             }
 
             if (total !== null) {
@@ -322,8 +377,12 @@ ipcMain.handle('process-all-tickets', async (event) => {
         await workbook.xlsx.writeFile(excelPath);
         // Pequeña pausa para asegurar liberación de IO
         await new Promise(r => setTimeout(r, 500));
+
+        if (!quotaExceeded) {
+            pausedDumpState = null;
+        }
         
-        return { success: !stoppedDueError, stoppedDueError, stoppedFileName, failedFiles };
+        return { success: !stoppedDueError && !quotaExceeded, stoppedDueError, quotaExceeded, stoppedFileName, failedFiles };
 
     } catch (error) {
         logToFile(`Error fatal en process-all-tickets: ${error.message}`);

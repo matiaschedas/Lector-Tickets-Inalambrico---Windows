@@ -197,6 +197,38 @@ input[type="text"] {
   cursor: not-allowed;
 }
 
+.action-buttons-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.action-buttons-row .action-btn {
+  margin: 0;
+}
+
+.action-btn.resume-btn.active {
+  background-color: #fff3cd !important;
+  border-color: #997404 !important;
+  color: #000000 !important;
+}
+
+.action-btn.resume-btn.active:hover {
+  background-color: #ffe69c !important;
+}
+
+.quota-warning-banner {
+  background-color: #fff3cd;
+  border: 1px solid #ffecb5;
+  border-left: 4px solid #dc3545;
+  color: #664d03 !important;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  margin-bottom: 8px;
+  line-height: 1.35;
+}
+
 .warning-text {
   color: #dc3545 !important;
   font-size: 11px;
